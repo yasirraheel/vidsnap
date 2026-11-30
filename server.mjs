@@ -235,10 +235,11 @@ function ytDlpTitle(jobDir) {
 // Content-Disposition for a download: quoted filename for old
 // clients plus the RFC 5987 filename* form so Unicode/emoji titles
 // survive instead of being mangled by the browser.
-function contentDisposition(name) {
+function contentDisposition(name, inline = false) {
   const n = String(name || 'video');
   const ascii = n.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(n)}`;
+  const type = inline ? 'inline' : 'attachment';
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(n)}`;
 }
 // Content-Type for a finished job file, by extension: images and PDFs
 // (LinkedIn) must not be served as video/mp4, or some browsers and
@@ -246,6 +247,10 @@ function contentDisposition(name) {
 function fileContentType(file) {
   const ext = path.extname(String(file || '')).toLowerCase();
   if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.m4a' || ext === '.aac') return 'audio/mp4';
+  if (ext === '.ogg' || ext === '.opus') return 'audio/ogg';
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.webm') return 'video/webm';
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
   if (ext === '.png') return 'image/png';
   if (ext === '.webp') return 'image/webp';
@@ -1277,16 +1282,24 @@ const server = http.createServer(async (req, res) => {
       if (parts[3] === 'file') {
         if (job.status !== 'ready' || !job.file) return sendJson(res, 400, { error: job.status === 'error' ? (job.error || 'Download failed.') : 'File is not ready yet.' });
         const size = job.size;
+        const inline = u.searchParams.get('inline') === '1';
+        const ctype = !inline && job.quality === 'audio' && !HAS_FFMPEG ? 'application/octet-stream' : fileContentType(job.file);
+        const disp = contentDisposition(job.name, inline);
         const range = req.headers.range;
         if (range) {
           const m = range.match(/bytes=(\d+)-(\d*)/);
           const start = m ? parseInt(m[1], 10) : 0;
-          const end = m && m[2] ? parseInt(m[2], 10) : size - 1;
-          res.writeHead(206, { 'Content-Type': fileContentType(job.file), 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Disposition': contentDisposition(job.name) });
+          const end = Math.min(m && m[2] ? parseInt(m[2], 10) : size - 1, size - 1);
+          if (start >= size || start > end || Number.isNaN(start) || Number.isNaN(end)) {
+            res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+            res.end();
+            return;
+          }
+          res.writeHead(206, { 'Content-Type': ctype, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Disposition': disp });
           fs.createReadStream(job.file, { start, end }).pipe(res);
-                    return;
+          return;
         }
-        res.writeHead(200, { 'Content-Type': job.quality === 'audio' && !HAS_FFMPEG ? 'application/octet-stream' : fileContentType(job.file), 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Content-Disposition': contentDisposition(job.name) });
+        res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Content-Disposition': disp });
         const stream = fs.createReadStream(job.file);
         stream.pipe(res);
         stream.on('close', () => {});

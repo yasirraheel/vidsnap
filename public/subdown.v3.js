@@ -39,7 +39,18 @@
     '.sd-cancel{display:inline-block;margin:5px;padding:10px 18px;cursor:pointer;border:2px solid #dc3545;border-radius:8px;background:#fff;color:#b02a37;font-size:14px;font-weight:700}' +
     '.faq_item_title{cursor:pointer}' +
     '.sd-dl{display:inline-block;margin-top:10px;padding:13px 26px;background:#84bd07;color:#fff!important;border-radius:8px;font-weight:700;font-size:16px;text-decoration:none;max-width:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-align:center;line-height:1.4}' +
-    '@media (max-width:600px){.sd-card{padding:16px 12px;margin:14px auto}.sd-card h3{font-size:17px}.sd-card img{max-width:100%}.sd-qrow{grid-template-columns:56px minmax(0,1fr) auto;gap:8px;padding:10px!important;align-items:start}.sd-qthumb{width:56px;height:38px}.sd-qact{grid-column:2 / 3;grid-row:2;justify-content:flex-start;margin-top:4px}.sd-qdel{grid-column:3;grid-row:1;padding:4px!important}.sd-qstatus{line-height:1.35}.sd-q,.sd-mp3,.sd-all{padding:10px 13px;font-size:14px;margin:4px 3px}.sd-status{flex-wrap:wrap;justify-content:center;text-align:center}.sd-error{padding:14px}.sd-dl{padding:12px 16px;font-size:15px}}' +
+    '.sd-ready-actions{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;margin-top:10px}' +
+    '.sd-ready-actions .sd-dl{margin-top:0}' +
+    '.sd-play{display:inline-block;padding:11px 22px;cursor:pointer;border:2px solid #84bd07;border-radius:8px;background:#fff;color:#5a7d05;font-size:16px;font-weight:700;line-height:1.4}' +
+    '.sd-play:hover{background:#f4f8ee}' +
+    '.sd-player-wrap{margin:14px auto 0;max-width:720px;border-radius:10px;overflow:hidden;background:#000}' +
+    '.sd-player-wrap video{width:100%;max-height:420px;display:block;background:#000}' +
+    '.sd-player-wrap.sd-player-audio{background:#f4f8ee;border:1px solid #d9e8d9;padding:12px;box-sizing:border-box}' +
+    '.sd-player-wrap.sd-player-audio audio{width:100%;display:block}' +
+    '.sd-qact{gap:8px;flex-wrap:wrap}' +
+    '.sd-qplayer{margin:-2px 0 10px;padding:10px;border:1px solid #e3e8e3;border-radius:10px;background:#fff}' +
+    '.sd-qplayer .sd-player-wrap{margin-top:0}' +
+    '@media (max-width:600px){.sd-card{padding:16px 12px;margin:14px auto}.sd-card h3{font-size:17px}.sd-card img{max-width:100%}.sd-qrow{grid-template-columns:56px minmax(0,1fr) auto;gap:8px;padding:10px!important;align-items:start}.sd-qthumb{width:56px;height:38px}.sd-qact{grid-column:2 / 3;grid-row:2;justify-content:flex-start;margin-top:4px}.sd-qdel{grid-column:3;grid-row:1;padding:4px!important}.sd-qstatus{line-height:1.35}.sd-q,.sd-mp3,.sd-all{padding:10px 13px;font-size:14px;margin:4px 3px}.sd-status{flex-wrap:wrap;justify-content:center;text-align:center}.sd-error{padding:14px}.sd-dl{padding:12px 16px;font-size:15px}.sd-play{padding:10px 16px;font-size:15px}}' +
     '.sd-cookie{position:fixed;left:0;right:0;bottom:0;z-index:9999;display:flex;justify-content:center;padding:12px;box-sizing:border-box;pointer-events:none}' +
     '.sd-cookie-in{pointer-events:auto;max-width:960px;width:100%;background:#fff;border:1px solid #e3e8e3;border-radius:14px;box-shadow:0 4px 24px rgba(0,0,0,.14);padding:14px 18px;display:flex;align-items:center;gap:14px;box-sizing:border-box}' +
     '.sd-cookie-t{flex:1;font-size:14px;line-height:1.5;color:#444;text-align:left}' +
@@ -85,10 +96,40 @@
     box.innerHTML = '<div class="sd-qheading">Your downloads</div>' + rows;
     q.forEach(function (e) { pollQueueEntry(e); });
   }
+  function applyQueueRowStatus(row, jobId, quality, j) {
+    if (!row) return;
+    var stEl = row.querySelector('.sd-qstatus'), actEl = row.querySelector('.sd-qact');
+    if (j.status === 'ready') {
+      stEl.textContent = 'Ready - ' + Math.round((j.size || 0) / 1048576 * 10) / 10 + ' MB';
+      var qKind = mediaKindForName(j.name, quality);
+      var playBtn = qKind ? '<button type="button" class="sd-play" style="padding:7px 14px;font-size:14px" data-play="' + esc(j.jobId) + '" data-kind="' + esc(qKind) + '" data-target="queue">&#9654; Play</button>' : '';
+      actEl.innerHTML = playBtn + '<a class="sd-dl" style="margin-top:0;padding:9px 18px;font-size:14px" href="/api/jobs/' + j.jobId + '/file">Download</a>';
+    } else if (j.status === 'error') {
+      stEl.textContent = 'Interrupted';
+      actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(jobId) + '">Download again</button>';
+    } else if (j.status === 'cancelled') {
+      stEl.textContent = 'Cancelled';
+      actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(jobId) + '">Download again</button>';
+    } else if (j.status === 'queued') {
+      stEl.innerHTML = '<span class="sd-spin" style="display:inline-block;vertical-align:-7px;width:18px;height:18px;min-width:18px"></span> Queued - #' + (j.queuePosition || 1) + ' in line';
+      actEl.innerHTML = '<button type="button" class="sd-cancel" style="padding:9px 14px" data-cancel="' + esc(jobId) + '">Cancel</button>';
+    } else {
+      stEl.innerHTML = '<span class="sd-spin" style="display:inline-block;vertical-align:-7px;width:18px;height:18px;min-width:18px"></span> Downloading... ' + (j.progress || 0) + '%';
+      actEl.innerHTML = '<button type="button" class="sd-cancel" style="padding:9px 14px" data-cancel="' + esc(jobId) + '">Cancel</button>';
+    }
+  }
+  function syncQueueRow(jobId, quality, j) {
+    var row = document.querySelector('[data-job="' + jobId + '"]');
+    if (row) applyQueueRowStatus(row, jobId, quality, j);
+  }
   async function pollQueueEntry(e, fails){
     fails = fails || 0;
     var row = document.querySelector('[data-job="' + e.jobId + '"]');
     if (!row) return;
+    if (timers[e.jobId]) {
+      setTimeout(function () { pollQueueEntry(e, 0); }, 2000);
+      return;
+    }
     var stEl = row.querySelector('.sd-qstatus'), actEl = row.querySelector('.sd-qact');
     try {
       var pr = await fetch('/api/jobs/' + e.jobId, { cache: 'no-store' });
@@ -97,22 +138,8 @@
       // other failure instead of declaring it expired at once.
       if (!pr.ok) throw new Error('gone');
       var j = await pr.json();
-      if (j.status === 'ready') {
-        stEl.textContent = 'Ready - ' + Math.round((j.size || 0) / 1048576 * 10) / 10 + ' MB';
-        actEl.innerHTML = '<a class="sd-dl" style="margin-top:0;padding:9px 18px;font-size:14px" href="/api/jobs/' + j.jobId + '/file">Download</a>';
-      } else if (j.status === 'error') {
-        stEl.textContent = 'Interrupted';
-        actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(e.jobId) + '">Download again</button>';
-      } else if (j.status === 'cancelled') {
-        stEl.textContent = 'Cancelled';
-        actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(e.jobId) + '">Download again</button>';
-      } else if (j.status === 'queued') {
-        stEl.innerHTML = '<span class="sd-spin" style="display:inline-block;vertical-align:-7px;width:18px;height:18px;min-width:18px"></span> Queued - #' + (j.queuePosition || 1) + ' in line';
-        actEl.innerHTML = '<button type="button" class="sd-cancel" style="padding:9px 14px" data-cancel="' + esc(e.jobId) + '">Cancel</button>';
-        setTimeout(function () { pollQueueEntry(e, 0); }, 3000);
-      } else {
-        stEl.innerHTML = '<span class="sd-spin" style="display:inline-block;vertical-align:-7px;width:18px;height:18px;min-width:18px"></span> Downloading... ' + (j.progress || 0) + '%';
-        actEl.innerHTML = '<button type="button" class="sd-cancel" style="padding:9px 14px" data-cancel="' + esc(e.jobId) + '">Cancel</button>';
+      applyQueueRowStatus(row, e.jobId, e.quality, j);
+      if (j.status !== 'ready' && j.status !== 'error' && j.status !== 'cancelled') {
         setTimeout(function () { pollQueueEntry(e, 0); }, 3000);
       }
     } catch (err) {
@@ -127,6 +154,55 @@
       }
     }
   }
+  function mediaKindForName(name, quality) {
+    var n = String(name || '');
+    if (/\.(mp3|m4a|aac|ogg|opus|wav)$/i.test(n) || quality === 'audio') return 'audio';
+    if (/\.(mp4|webm|mov|mkv|m4v)$/i.test(n)) return 'video';
+    return null;
+  }
+  function buildPlayerHtml(jobId, kind) {
+    var src = '/api/jobs/' + encodeURIComponent(jobId) + '/file?inline=1';
+    if (kind === 'audio') return '<div class="sd-player-wrap sd-player-audio"><audio controls autoplay preload="metadata" src="' + src + '"></audio></div>';
+    return '<div class="sd-player-wrap"><video controls autoplay playsinline preload="metadata" src="' + src + '"></video></div>';
+  }
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest ? ev.target.closest('[data-play]') : null;
+    if (!b) return;
+    var jobId = b.getAttribute('data-play');
+    var kind = b.getAttribute('data-kind') || 'video';
+    var target = b.getAttribute('data-target');
+    if (target === 'queue') {
+      var row = b.closest('.sd-qrow');
+      if (!row) return;
+      var next = row.nextElementSibling;
+      if (next && next.classList.contains('sd-qplayer') && next.getAttribute('data-for') === jobId) {
+        var m = next.querySelector('video,audio'); if (m) try { m.pause(); } catch (e) {}
+        next.remove();
+        b.innerHTML = '&#9654; Play';
+        return;
+      }
+      var holder = document.createElement('div');
+      holder.className = 'sd-qplayer';
+      holder.setAttribute('data-for', jobId);
+      holder.innerHTML = buildPlayerHtml(jobId, kind);
+      row.parentNode.insertBefore(holder, row.nextSibling);
+      b.innerHTML = '&#10005; Close';
+      return;
+    }
+    var slot = document.getElementById('sd-player-slot');
+    if (!slot) return;
+    if (slot.getAttribute('data-for') === jobId && slot.innerHTML) {
+      var media = slot.querySelector('video,audio'); if (media) try { media.pause(); } catch (e) {}
+      slot.innerHTML = '';
+      slot.removeAttribute('data-for');
+      b.innerHTML = '&#9654; Play';
+      return;
+    }
+    slot.setAttribute('data-for', jobId);
+    slot.innerHTML = buildPlayerHtml(jobId, kind);
+    b.innerHTML = '&#10005; Close';
+  });
+
   document.addEventListener('click', async function (ev) {
     var b = ev.target.closest ? ev.target.closest('[data-retry]') : null;
     if (!b) return;
@@ -292,18 +368,26 @@
               stopPoll(job.jobId);
               var mb = Math.round((j.size || 0) / 1048576 * 10) / 10;
               var dlLabel = window.innerWidth <= 600 ? 'Download (' + mb + ' MB)' : 'Download ' + esc(j.name || 'video') + ' (' + mb + ' MB)';
-              stEl.innerHTML = '<a class="sd-dl" href="/api/jobs/' + j.jobId + '/file">' + dlLabel + '</a>' + (window.innerWidth <= 600 ? '<div style="font-size:12px;color:#777;margin-top:6px;overflow-wrap:anywhere">' + esc(j.name || '') + '</div>' : '');
-              renderQueue();
+              var kind = mediaKindForName(j.name, b.getAttribute('data-q'));
+              var playHtml = kind ? '<button type="button" class="sd-play" data-play="' + esc(j.jobId) + '" data-kind="' + esc(kind) + '">&#9654; Play</button>' : '';
+              stEl.innerHTML = '<div class="sd-ready-actions"><a class="sd-dl" href="/api/jobs/' + j.jobId + '/file">' + dlLabel + '</a>' + playHtml + '</div>' +
+                (window.innerWidth <= 600 ? '<div style="font-size:12px;color:#777;margin-top:6px;overflow-wrap:anywhere">' + esc(j.name || '') + '</div>' : '') +
+                '<div id="sd-player-slot"></div>';
+              syncQueueRow(job.jobId, b.getAttribute('data-q'), j);
             } else if (j.status === 'error') {
               stopPoll(job.jobId);
               errorBox(j.error || 'Download failed.');
+              syncQueueRow(job.jobId, b.getAttribute('data-q'), j);
             } else if (j.status === 'cancelled') {
               stopPoll(job.jobId);
               stEl.innerHTML = '<div class="sd-status">Download cancelled.</div>';
+              syncQueueRow(job.jobId, b.getAttribute('data-q'), j);
             } else if (j.status === 'queued') {
               stEl.innerHTML = '<div class="sd-status"><span class="sd-spin"></span><span>Waiting in line... you are number ' + (j.queuePosition || 1) + ' in the queue. Your download will start automatically, please wait.</span><button type="button" class="sd-cancel" data-cancel="' + esc(job.jobId) + '">Cancel</button></div>';
+              syncQueueRow(job.jobId, b.getAttribute('data-q'), j);
             } else {
               stEl.innerHTML = '<div class="sd-status"><span class="sd-spin"></span><span>Preparing your download... ' + (j.progress || 0) + '%</span><button type="button" class="sd-cancel" data-cancel="' + esc(job.jobId) + '">Cancel</button></div>';
+              syncQueueRow(job.jobId, b.getAttribute('data-q'), j);
             }
           } catch (err) {
             // Network lost: the server keeps downloading, so just keep
