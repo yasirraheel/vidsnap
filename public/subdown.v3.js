@@ -45,6 +45,7 @@
     '.sd-play:hover{background:#f4f8ee}' +
     '.sd-player-wrap{position:relative;margin:14px auto 0;max-width:720px;border-radius:10px;overflow:hidden;background:#000}' +
     '.sd-player-wrap video{width:100%;max-height:420px;display:block;background:#000}' +
+    '.sd-player-wrap.sd-hide-ctrl video{cursor:none}' +
     '.sd-player-wrap.sd-player-audio{background:#f4f8ee;border:1px solid #d9e8d9;padding:12px;box-sizing:border-box}' +
     '.sd-player-wrap.sd-player-audio audio{width:100%;display:block}' +
     '.sd-player-buf{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;font-size:13px;font-weight:600;padding:6px 14px;border-radius:999px;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:2}' +
@@ -207,6 +208,33 @@
     media.addEventListener('playing', function () { started = true; clearTimeout(maxWaitTimer); hideBuf(); });
     media.addEventListener('canplay', function () { if (started) hideBuf(); });
     media.addEventListener('error', function () { clearTimeout(maxWaitTimer); if (bufEl) bufEl.innerHTML = 'Could not play this file — use Download.'; });
+    if (media.tagName === 'VIDEO') {
+      var wrap = media.closest('.sd-player-wrap');
+      var hideTimer = null;
+      function showControls() {
+        clearTimeout(hideTimer);
+        media.controls = true;
+        if (wrap) wrap.classList.remove('sd-hide-ctrl');
+        if (!media.paused && !media.ended) {
+          hideTimer = setTimeout(function () {
+            if (!media.paused && !media.ended) {
+              media.controls = false;
+              if (wrap) wrap.classList.add('sd-hide-ctrl');
+            }
+          }, 2500);
+        }
+      }
+      media.addEventListener('play', showControls);
+      media.addEventListener('playing', showControls);
+      media.addEventListener('pause', showControls);
+      media.addEventListener('ended', showControls);
+      media.addEventListener('mousemove', showControls);
+      media.addEventListener('touchstart', showControls, { passive: true });
+      media.addEventListener('click', showControls);
+      media.addEventListener('seeking', showControls);
+      media.addEventListener('fullscreenchange', showControls);
+      media.addEventListener('webkitfullscreenchange', showControls);
+    }
     media.load();
   }
   document.addEventListener('click', function (ev) {
