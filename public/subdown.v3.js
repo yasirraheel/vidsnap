@@ -51,6 +51,9 @@
     '.sd-player-buf{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;font-size:13px;font-weight:600;padding:6px 14px;border-radius:999px;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:2}' +
     '.sd-player-buf .sd-spin{width:14px;height:14px;min-width:14px;border-width:2px}' +
     '.sd-player-wrap.sd-player-audio .sd-player-buf{position:static;transform:none;margin:0 auto 8px;display:inline-flex;background:#5a7d05}' +
+    '.sd-player-bar{display:flex;justify-content:center;gap:8px;margin-top:8px}' +
+    '.sd-ctrl-btn{padding:6px 14px;font-size:13px;font-weight:600;border:1px solid #d0d7d0;border-radius:6px;background:#f8faf8;color:#333;cursor:pointer}' +
+    '.sd-ctrl-btn:hover{background:#eef3ee}' +
     '.sd-qact{gap:8px;flex-wrap:wrap}' +
     '.sd-qplayer{margin:-2px 0 10px;padding:10px;border:1px solid #e3e8e3;border-radius:10px;background:#fff}' +
     '.sd-qplayer .sd-player-wrap{margin-top:0}' +
@@ -168,7 +171,8 @@
     var src = '/api/jobs/' + encodeURIComponent(jobId) + '/file?inline=1';
     var buf = '<div class="sd-player-buf"><span class="sd-spin"></span><span>Buffering...</span></div>';
     if (kind === 'audio') return '<div class="sd-player-wrap sd-player-audio">' + buf + '<audio controls preload="auto" src="' + src + '"></audio></div>';
-    return '<div class="sd-player-wrap">' + buf + '<video controls playsinline preload="auto" src="' + src + '"></video></div>';
+    return '<div class="sd-player-wrap">' + buf + '<video controls playsinline preload="auto" src="' + src + '"></video></div>' +
+      '<div class="sd-player-bar"><button type="button" class="sd-ctrl-btn" data-toggle-ctrl="1">Hide Controls</button></div>';
   }
   function initSmoothPlayer(container) {
     var media = container ? container.querySelector('video,audio') : null;
@@ -210,19 +214,39 @@
     media.addEventListener('error', function () { clearTimeout(maxWaitTimer); if (bufEl) bufEl.innerHTML = 'Could not play this file — use Download.'; });
     if (media.tagName === 'VIDEO') {
       var wrap = media.closest('.sd-player-wrap');
+      var toggleBtn = container.querySelector('[data-toggle-ctrl]');
       var hideTimer = null;
-      function showControls() {
+      var controlsLocked = false;
+      function applyHidden(hidden) {
+        media.controls = !hidden;
+        if (hidden) media.removeAttribute('controls');
+        else media.setAttribute('controls', '');
+        if (wrap) wrap.classList.toggle('sd-hide-ctrl', hidden);
+        if (toggleBtn) toggleBtn.textContent = (controlsLocked || hidden) ? 'Show Controls' : 'Hide Controls';
+      }
+      function showControls(ev) {
+        if (ev && ev.type === 'mousemove' && ev.movementX === 0 && ev.movementY === 0) return;
+        if (controlsLocked) return;
         clearTimeout(hideTimer);
-        media.controls = true;
-        if (wrap) wrap.classList.remove('sd-hide-ctrl');
+        applyHidden(false);
         if (!media.paused && !media.ended) {
           hideTimer = setTimeout(function () {
-            if (!media.paused && !media.ended) {
-              media.controls = false;
-              if (wrap) wrap.classList.add('sd-hide-ctrl');
+            if (!media.paused && !media.ended && !controlsLocked) {
+              applyHidden(true);
             }
           }, 2500);
         }
+      }
+      if (toggleBtn) {
+        toggleBtn.addEventListener('click', function () {
+          controlsLocked = !controlsLocked;
+          clearTimeout(hideTimer);
+          if (controlsLocked) {
+            applyHidden(true);
+          } else {
+            showControls();
+          }
+        });
       }
       media.addEventListener('play', showControls);
       media.addEventListener('playing', showControls);
