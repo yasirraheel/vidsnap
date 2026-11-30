@@ -121,6 +121,9 @@
     } else if (j.status === 'cancelled') {
       stEl.textContent = 'Cancelled';
       actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(jobId) + '">Download again</button>';
+    } else if (j.status === 'expired') {
+      stEl.textContent = 'Expired - start it again from the link above';
+      actEl.innerHTML = '<button type="button" class="sd-mp3" style="padding:9px 14px;font-size:14px" data-retry="' + esc(jobId) + '">Download again</button>';
     } else if (j.status === 'queued') {
       stEl.innerHTML = '<span class="sd-spin" style="display:inline-block;vertical-align:-7px;width:18px;height:18px;min-width:18px"></span> Queued - #' + (j.queuePosition || 1) + ' in line';
       actEl.innerHTML = '<button type="button" class="sd-cancel" style="padding:9px 14px" data-cancel="' + esc(jobId) + '">Cancel</button>';
@@ -150,7 +153,7 @@
       if (!pr.ok) throw new Error('gone');
       var j = await pr.json();
       applyQueueRowStatus(row, e.jobId, e.quality, j);
-      if (j.status !== 'ready' && j.status !== 'error' && j.status !== 'cancelled') {
+      if (j.status !== 'ready' && j.status !== 'error' && j.status !== 'cancelled' && j.status !== 'expired') {
         setTimeout(function () { pollQueueEntry(e, 0); }, 3000);
       }
     } catch (err) {
@@ -489,6 +492,12 @@
             }
             var j = await pr.json();
             if (!j.status) { fails++; stEl.innerHTML = '<div class="sd-status"><span class="sd-spin"></span><span>Connection lost, retrying... your download will continue.</span></div>'; return; }
+            if (j.status === 'expired') {
+              fails++;
+              if (fails >= 5) { stopPoll(job.jobId); errorBox('Download was interrupted. Please click the quality button again, it will resume from where it stopped.'); return; }
+              stEl.innerHTML = '<div class="sd-status"><span class="sd-spin"></span><span>Connection lost, retrying... your download will continue.</span></div>';
+              return;
+            }
             fails = 0;
             if (j.status === 'ready') {
               stopPoll(job.jobId);

@@ -1278,7 +1278,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && u.pathname.startsWith('/api/jobs/')) {
       const parts = u.pathname.split('/').filter(Boolean); // api, jobs, id, [file]
       const job = jobs.get(parts[2]);
-      if (!job) return sendJson(res, 404, { error: 'Job not found or expired. Start a new download.' });
+      if (!job) return parts[3] ? sendJson(res, 404, { error: 'Job not found or expired. Start a new download.' }) : sendJson(res, 200, { jobId: parts[2], status: 'expired' });
       if (parts[3] === 'file') {
         if (job.status !== 'ready' || !job.file) return sendJson(res, 400, { error: job.status === 'error' ? (job.error || 'Download failed.') : 'File is not ready yet.' });
         const size = job.size;
