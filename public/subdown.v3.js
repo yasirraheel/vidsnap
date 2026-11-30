@@ -43,10 +43,13 @@
     '.sd-ready-actions .sd-dl{margin-top:0}' +
     '.sd-play{display:inline-block;padding:11px 22px;cursor:pointer;border:2px solid #84bd07;border-radius:8px;background:#fff;color:#5a7d05;font-size:16px;font-weight:700;line-height:1.4}' +
     '.sd-play:hover{background:#f4f8ee}' +
-    '.sd-player-wrap{margin:14px auto 0;max-width:720px;border-radius:10px;overflow:hidden;background:#000}' +
+    '.sd-player-wrap{position:relative;margin:14px auto 0;max-width:720px;border-radius:10px;overflow:hidden;background:#000}' +
     '.sd-player-wrap video{width:100%;max-height:420px;display:block;background:#000}' +
     '.sd-player-wrap.sd-player-audio{background:#f4f8ee;border:1px solid #d9e8d9;padding:12px;box-sizing:border-box}' +
     '.sd-player-wrap.sd-player-audio audio{width:100%;display:block}' +
+    '.sd-player-buf{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;font-size:13px;font-weight:600;padding:6px 14px;border-radius:999px;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:2}' +
+    '.sd-player-buf .sd-spin{width:14px;height:14px;min-width:14px;border-width:2px}' +
+    '.sd-player-wrap.sd-player-audio .sd-player-buf{position:static;transform:none;margin:0 auto 8px;display:inline-flex;background:#5a7d05}' +
     '.sd-qact{gap:8px;flex-wrap:wrap}' +
     '.sd-qplayer{margin:-2px 0 10px;padding:10px;border:1px solid #e3e8e3;border-radius:10px;background:#fff}' +
     '.sd-qplayer .sd-player-wrap{margin-top:0}' +
@@ -162,8 +165,49 @@
   }
   function buildPlayerHtml(jobId, kind) {
     var src = '/api/jobs/' + encodeURIComponent(jobId) + '/file?inline=1';
-    if (kind === 'audio') return '<div class="sd-player-wrap sd-player-audio"><audio controls autoplay preload="metadata" src="' + src + '"></audio></div>';
-    return '<div class="sd-player-wrap"><video controls autoplay playsinline preload="metadata" src="' + src + '"></video></div>';
+    var buf = '<div class="sd-player-buf"><span class="sd-spin"></span><span>Buffering...</span></div>';
+    if (kind === 'audio') return '<div class="sd-player-wrap sd-player-audio">' + buf + '<audio controls preload="auto" src="' + src + '"></audio></div>';
+    return '<div class="sd-player-wrap">' + buf + '<video controls playsinline preload="auto" src="' + src + '"></video></div>';
+  }
+  function initSmoothPlayer(container) {
+    var media = container ? container.querySelector('video,audio') : null;
+    var bufEl = container ? container.querySelector('.sd-player-buf') : null;
+    if (!media) return;
+    var started = false;
+    var maxWaitTimer = setTimeout(function () { tryStart(true); }, 6000);
+    function bufferedAhead() {
+      try {
+        var t = media.currentTime || 0;
+        for (var i = 0; i < media.buffered.length; i++) {
+          if (media.buffered.start(i) <= t + 0.5 && media.buffered.end(i) > t) {
+            return media.buffered.end(i) - t;
+          }
+        }
+      } catch (e) {}
+      return 0;
+    }
+    function hideBuf() { if (bufEl) bufEl.style.display = 'none'; }
+    function showBuf() { if (bufEl) bufEl.style.display = ''; }
+    function tryStart(force) {
+      if (started) return;
+      if (force || media.readyState >= 4 || bufferedAhead() >= 4) {
+        if (media.readyState < 2 && force) return;
+        started = true;
+        clearTimeout(maxWaitTimer);
+        hideBuf();
+        var p = media.play();
+        if (p && p.catch) p.catch(function () {});
+      }
+    }
+    media.addEventListener('progress', function () { tryStart(false); });
+    media.addEventListener('canplaythrough', function () { tryStart(true); });
+    media.addEventListener('loadeddata', function () { tryStart(false); });
+    media.addEventListener('waiting', showBuf);
+    media.addEventListener('stalled', showBuf);
+    media.addEventListener('playing', function () { started = true; clearTimeout(maxWaitTimer); hideBuf(); });
+    media.addEventListener('canplay', function () { if (started) hideBuf(); });
+    media.addEventListener('error', function () { clearTimeout(maxWaitTimer); if (bufEl) bufEl.innerHTML = 'Could not play this file — use Download.'; });
+    media.load();
   }
   document.addEventListener('click', function (ev) {
     var b = ev.target.closest ? ev.target.closest('[data-play]') : null;
@@ -186,6 +230,7 @@
       holder.setAttribute('data-for', jobId);
       holder.innerHTML = buildPlayerHtml(jobId, kind);
       row.parentNode.insertBefore(holder, row.nextSibling);
+      initSmoothPlayer(holder);
       b.innerHTML = '&#10005; Close';
       return;
     }
@@ -200,6 +245,7 @@
     }
     slot.setAttribute('data-for', jobId);
     slot.innerHTML = buildPlayerHtml(jobId, kind);
+    initSmoothPlayer(slot);
     b.innerHTML = '&#10005; Close';
   });
 

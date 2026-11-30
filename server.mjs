@@ -1285,24 +1285,33 @@ const server = http.createServer(async (req, res) => {
         const inline = u.searchParams.get('inline') === '1';
         const ctype = !inline && job.quality === 'audio' && !HAS_FFMPEG ? 'application/octet-stream' : fileContentType(job.file);
         const disp = contentDisposition(job.name, inline);
+        const cacheHdr = inline ? { 'Cache-Control': 'private, max-age=3600' } : {};
         const range = req.headers.range;
         if (range) {
           const m = range.match(/bytes=(\d+)-(\d*)/);
           const start = m ? parseInt(m[1], 10) : 0;
-          const end = Math.min(m && m[2] ? parseInt(m[2], 10) : size - 1, size - 1);
+          // Cap open-ended inline Range responses to 4 MB chunks so LiteSpeed/Passenger
+          // proxies do not stall long-lived media streams; browsers pipeline the next range.
+          const STREAM_CHUNK = 4 * 1024 * 1024;
+          const requestedEnd = m && m[2] ? parseInt(m[2], 10) : (inline ? start + STREAM_CHUNK - 1 : size - 1);
+          const end = Math.min(requestedEnd, size - 1);
           if (start >= size || start > end || Number.isNaN(start) || Number.isNaN(end)) {
             res.writeHead(416, { 'Content-Range': `bytes */${size}` });
             res.end();
             return;
           }
-          res.writeHead(206, { 'Content-Type': ctype, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Disposition': disp });
-          fs.createReadStream(job.file, { start, end }).pipe(res);
+          res.writeHead(206, { 'Content-Type': ctype, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Content-Disposition': disp, ...cacheHdr });
+          const stream = fs.createReadStream(job.file, { start, end, highWaterMark: 256 * 1024 });
+          req.on('close', () => stream.destroy());
+          stream.on('error', () => { if (!res.destroyed) res.destroy(); });
+          stream.pipe(res);
           return;
         }
-        res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Content-Disposition': disp });
-        const stream = fs.createReadStream(job.file);
+        res.writeHead(200, { 'Content-Type': ctype, 'Content-Length': size, 'Accept-Ranges': 'bytes', 'Content-Disposition': disp, ...cacheHdr });
+        const stream = fs.createReadStream(job.file, { highWaterMark: 256 * 1024 });
+        req.on('close', () => stream.destroy());
+        stream.on('error', () => { if (!res.destroyed) res.destroy(); });
         stream.pipe(res);
-        stream.on('close', () => {});
         return;
       }
       sendJson(res, 200, { jobId: job.id, status: job.status, progress: job.progress, error: job.error, size: job.size, name: job.name, queuePosition: job.status === 'queued' ? queuePositionOf(job) : 0 });
