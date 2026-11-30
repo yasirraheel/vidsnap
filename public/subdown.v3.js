@@ -45,14 +45,8 @@
     '.sd-play:hover{background:#f4f8ee}' +
     '.sd-player-wrap{position:relative;margin:14px auto 0;max-width:720px;border-radius:10px;overflow:hidden;background:#000}' +
     '.sd-player-wrap video{width:100%;max-height:420px;display:block;background:#000}' +
-    '.sd-player-wrap:fullscreen,.sd-player-wrap:-webkit-full-screen{max-width:none;width:100%;height:100%;margin:0;border-radius:0;display:flex;align-items:center;justify-content:center;background:#000}' +
-    '.sd-player-wrap:fullscreen video,.sd-player-wrap:-webkit-full-screen video{width:100%;height:100%;max-height:100vh;object-fit:contain}' +
     '.sd-player-wrap.sd-hide-ctrl video{cursor:none}' +
-    '.sd-player-wrap.sd-hide-ctrl .sd-player-overlay{opacity:.22}' +
-    '.sd-player-wrap.sd-hide-ctrl .sd-player-overlay:hover,.sd-player-wrap.sd-hide-ctrl .sd-player-overlay:focus-within{opacity:1}' +
-    '.sd-player-overlay{position:absolute;top:10px;right:10px;display:flex;gap:6px;z-index:3;transition:opacity .2s ease}' +
-    '.sd-ctrl-btn{padding:6px 11px;font-size:12px;font-weight:700;border:1px solid rgba(255,255,255,.35);border-radius:6px;background:rgba(0,0,0,.62);color:#fff;cursor:pointer;backdrop-filter:blur(4px)}' +
-    '.sd-ctrl-btn:hover{background:rgba(0,0,0,.85)}' +
+    '.sd-player-wrap.sd-hide-ctrl video::-webkit-media-controls,.sd-player-wrap.sd-hide-ctrl video::-webkit-media-controls-enclosure{opacity:0!important;pointer-events:none!important}' +
     '.sd-player-wrap.sd-player-audio{background:#f4f8ee;border:1px solid #d9e8d9;padding:12px;box-sizing:border-box}' +
     '.sd-player-wrap.sd-player-audio audio{width:100%;display:block}' +
     '.sd-player-buf{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.75);color:#fff;font-size:13px;font-weight:600;padding:6px 14px;border-radius:999px;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:2}' +
@@ -178,12 +172,7 @@
     var src = '/api/jobs/' + encodeURIComponent(jobId) + '/file?inline=1';
     var buf = '<div class="sd-player-buf"><span class="sd-spin"></span><span>Buffering...</span></div>';
     if (kind === 'audio') return '<div class="sd-player-wrap sd-player-audio">' + buf + '<audio controls preload="auto" src="' + src + '"></audio></div>';
-    return '<div class="sd-player-wrap">' + buf +
-      '<div class="sd-player-overlay">' +
-      '<button type="button" class="sd-ctrl-btn" data-toggle-ctrl="1">Hide Controls</button>' +
-      '<button type="button" class="sd-ctrl-btn" data-toggle-fs="1">Fullscreen</button>' +
-      '</div>' +
-      '<video controls playsinline preload="auto" src="' + src + '"></video></div>';
+    return '<div class="sd-player-wrap">' + buf + '<video controls playsinline preload="auto" src="' + src + '"></video></div>';
   }
   function initSmoothPlayer(container) {
     var media = container ? container.querySelector('video,audio') : null;
@@ -225,70 +214,43 @@
     media.addEventListener('error', function () { clearTimeout(maxWaitTimer); if (bufEl) bufEl.innerHTML = 'Could not play this file — use Download.'; });
     if (media.tagName === 'VIDEO') {
       var wrap = media.closest('.sd-player-wrap');
-      var toggleBtn = container.querySelector('[data-toggle-ctrl]');
-      var fsBtn = container.querySelector('[data-toggle-fs]');
       var hideTimer = null;
-      var controlsLocked = false;
-      function applyHidden(hidden) {
-        media.controls = !hidden;
-        if (hidden) media.removeAttribute('controls');
-        else media.setAttribute('controls', '');
-        if (wrap) wrap.classList.toggle('sd-hide-ctrl', hidden);
-        if (toggleBtn) toggleBtn.textContent = (controlsLocked || hidden) ? 'Show Controls' : 'Hide Controls';
-      }
-      function showControls(ev) {
-        if (ev && ev.type === 'mousemove' && ev.movementX === 0 && ev.movementY === 0) return;
-        if (controlsLocked) return;
-        clearTimeout(hideTimer);
-        applyHidden(false);
-        if (!media.paused && !media.ended) {
-          hideTimer = setTimeout(function () {
-            if (!media.paused && !media.ended && !controlsLocked) {
-              applyHidden(true);
-            }
-          }, 2500);
+      var lastX = -1, lastY = -1;
+      function setNativeHidden(hidden) {
+        if (hidden) {
+          try { media.blur(); } catch (e) {}
+          media.controls = false;
+          media.removeAttribute('controls');
+          if (wrap) wrap.classList.add('sd-hide-ctrl');
+        } else {
+          media.controls = true;
+          media.setAttribute('controls', '');
+          if (wrap) wrap.classList.remove('sd-hide-ctrl');
         }
       }
-      function syncFsLabel() {
-        var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
-        if (fsBtn) fsBtn.textContent = isFs ? 'Exit Fullscreen' : 'Fullscreen';
+      function wakeNativeControls(ev) {
+        if (ev && ev.type === 'mousemove') {
+          if (ev.clientX === lastX && ev.clientY === lastY) return;
+          lastX = ev.clientX; lastY = ev.clientY;
+        }
+        clearTimeout(hideTimer);
+        setNativeHidden(false);
+        if (!media.paused && !media.ended) {
+          hideTimer = setTimeout(function () {
+            if (!media.paused && !media.ended) setNativeHidden(true);
+          }, 2000);
+        }
       }
-      if (toggleBtn) {
-        toggleBtn.addEventListener('click', function () {
-          controlsLocked = !controlsLocked;
-          clearTimeout(hideTimer);
-          if (controlsLocked) {
-            applyHidden(true);
-          } else {
-            showControls();
-          }
-        });
-      }
-      if (fsBtn && wrap) {
-        fsBtn.addEventListener('click', function () {
-          var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
-          if (isFs) {
-            if (document.exitFullscreen) document.exitFullscreen();
-            else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-          } else {
-            if (wrap.requestFullscreen) wrap.requestFullscreen();
-            else if (wrap.webkitRequestFullscreen) wrap.webkitRequestFullscreen();
-            else if (media.webkitEnterFullscreen) media.webkitEnterFullscreen();
-          }
-        });
-      }
-      document.addEventListener('fullscreenchange', syncFsLabel);
-      document.addEventListener('webkitfullscreenchange', syncFsLabel);
-      media.addEventListener('play', showControls);
-      media.addEventListener('playing', showControls);
-      media.addEventListener('pause', showControls);
-      media.addEventListener('ended', showControls);
-      media.addEventListener('mousemove', showControls);
-      media.addEventListener('touchstart', showControls, { passive: true });
-      media.addEventListener('click', showControls);
-      media.addEventListener('seeking', showControls);
-      media.addEventListener('fullscreenchange', showControls);
-      media.addEventListener('webkitfullscreenchange', showControls);
+      media.addEventListener('play', wakeNativeControls);
+      media.addEventListener('playing', wakeNativeControls);
+      media.addEventListener('pause', wakeNativeControls);
+      media.addEventListener('ended', wakeNativeControls);
+      media.addEventListener('mousemove', wakeNativeControls);
+      media.addEventListener('touchstart', wakeNativeControls, { passive: true });
+      media.addEventListener('click', wakeNativeControls);
+      media.addEventListener('seeking', wakeNativeControls);
+      media.addEventListener('fullscreenchange', wakeNativeControls);
+      media.addEventListener('webkitfullscreenchange', wakeNativeControls);
     }
     media.load();
   }
