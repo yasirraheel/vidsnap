@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -1140,6 +1141,34 @@ setInterval(() => {
   }
 }, 60 * 60 * 1000);
 
+// ---- static file serving: gzip + cache headers ----
+// Pages and assets used to be served completely uncompressed, and
+// images/fonts carried no Cache-Control at all, so every visit (worst
+// on mobile) re-downloaded everything at full size. Text assets are
+// now gzipped when the browser accepts it, and images/fonts get a
+// week of cache; versioned (?v=) JS/CSS keep their year-long
+// immutable cache and unversioned code stays no-cache.
+const GZIP_TYPES = new Set(['.html', '.css', '.js', '.svg', '.json', '.xml', '.txt']);
+function serveFile(req, res, file, cacheControl, status = 200) {
+  const ext = path.extname(file).toLowerCase();
+  let size = 0;
+  try { size = fs.statSync(file).size; } catch {}
+  const headers = { 'Content-Type': mime[ext] || 'application/octet-stream', 'Cache-Control': cacheControl };
+  const accept = String(req.headers['accept-encoding'] || '');
+  const stream = fs.createReadStream(file);
+  stream.on('error', () => { if (!res.destroyed) res.destroy(); });
+  if (GZIP_TYPES.has(ext) && size > 1024 && /\bgzip\b/.test(accept)) {
+    headers['Content-Encoding'] = 'gzip';
+    headers['Vary'] = 'Accept-Encoding';
+    res.writeHead(status, headers);
+    stream.pipe(zlib.createGzip({ level: 6 })).pipe(res);
+    return;
+  }
+  if (size) headers['Content-Length'] = size;
+  res.writeHead(status, headers);
+  stream.pipe(res);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, `http://${req.headers.host}`);
@@ -1149,11 +1178,11 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(301, { Location: 'https://vidsnap.online' + u.pathname + u.search }); res.end(); return;
     }
     if (req.method === 'GET' && (u.pathname === '/' || u.pathname === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-cache, must-revalidate' }); fs.createReadStream(path.join(publicDir, 'index.html')).pipe(res); return;
+      serveFile(req, res, path.join(publicDir, 'index.html'), 'no-cache, must-revalidate'); return;
     }
     if (req.method === 'GET' && (u.pathname === '/terms' || u.pathname === '/privacy')) {
       const f = path.join(publicDir, u.pathname.slice(1) + '.html');
-      res.writeHead(200, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-cache, must-revalidate' }); fs.createReadStream(f).pipe(res); return;
+      serveFile(req, res, f, 'no-cache, must-revalidate'); return;
     }
     if (req.method === 'GET' && !u.pathname.startsWith('/api/')) {
       // Static assets from public/ (exact template design: /build, /img, /font, /js, /subdown.js)
@@ -1161,21 +1190,23 @@ const server = http.createServer(async (req, res) => {
       let f = path.resolve(publicDir, rel);
       if (!f.startsWith(publicDir) || !fs.existsSync(f)) {
         // Unknown page: a real branded 404 (SEO: no more soft-404 homepage).
-        res.writeHead(404, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-cache, must-revalidate' }); fs.createReadStream(path.join(publicDir, '404.html')).pipe(res); return;
+        serveFile(req, res, path.join(publicDir, '404.html'), 'no-cache, must-revalidate', 404); return;
       }
       if (fs.statSync(f).isDirectory()) {
         // /youtube-video-downloader -> /youtube-video-downloader/ (canonical trailing slash)
         if (!u.pathname.endsWith('/')) { res.writeHead(301, { Location: u.pathname + '/' + u.search }); res.end(); return; }
         f = path.join(f, 'index.html');
-        if (!fs.existsSync(f)) { res.writeHead(404, { 'Content-Type': mime['.html'], 'Cache-Control': 'no-cache, must-revalidate' }); fs.createReadStream(path.join(publicDir, '404.html')).pipe(res); return; }
+        if (!fs.existsSync(f)) { serveFile(req, res, path.join(publicDir, '404.html'), 'no-cache, must-revalidate', 404); return; }
       }
-      const headers = { 'Content-Type': mime[path.extname(f)] || 'application/octet-stream' };
       // Versioned assets (?v=) are immutable: the ?v= bump rule guarantees
       // a new URL on every change, so long caching is safe and fast.
-      // Unversioned HTML/JS/CSS stay no-cache.
-      if (/\.(js|css)$/.test(f) && u.searchParams.has('v')) headers['Cache-Control'] = 'public, max-age=31536000, immutable';
-      else if (/\.(js|css|html)$/.test(f)) headers['Cache-Control'] = 'no-cache, must-revalidate';
-      res.writeHead(200, headers); fs.createReadStream(f).pipe(res); return;
+      // Unversioned HTML/JS/CSS stay no-cache. Images and fonts are
+      // stable template assets: a week of cache, so repeat visits and
+      // mobile loads skip re-downloading them.
+      let cacheControl = 'no-cache, must-revalidate';
+      if (/\.(js|css)$/.test(f) && u.searchParams.has('v')) cacheControl = 'public, max-age=31536000, immutable';
+      else if (/\.(png|jpe?g|webp|gif|svg|ico|woff2?|ttf)$/.test(f)) cacheControl = 'public, max-age=604800';
+      serveFile(req, res, f, cacheControl); return;
     }
     if (req.method === 'POST' && u.pathname === '/') {
       // A native form submit (JS off) lands here. Redirect (303) to a
