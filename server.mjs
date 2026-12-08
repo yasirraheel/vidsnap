@@ -927,6 +927,7 @@ function finishJob(job, jobDir, errText) {
     }
     job.name = path.basename(job.file);
     job.status = 'ready'; job.progress = 100;
+    try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, createdAt: job.createdAt, duration: job.duration || 0, ready: true, file: job.file, name: job.name, size: job.size })); } catch {}
   } catch (e) { job.status = 'error'; job.error = e.message; }
   pumpQueue();
 }
@@ -1109,21 +1110,41 @@ function startJob(url, quality) {
 }
 // Resume jobs that were downloading when the server restarted: the
 // .part files are still on disk and yt-dlp --continue picks them up.
+// Already-ready jobs are restored straight from meta.json without
+// re-running ffmpeg/ffprobe (which used to block cold starts for 30-60s).
 function recoverJobs() {
+  const now = Date.now();
   try {
     for (const id of fs.readdirSync(jobsDir)) {
       const dir = path.join(jobsDir, id);
       let meta; try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')); } catch { continue; }
       if (!meta || !meta.url || jobs.has(id)) continue;
-      const finished = !!pickJobFile({ url: meta.url, quality: meta.quality || 'best' }, dir);
-      const job = { id, url: meta.url, quality: meta.quality || 'best', duration: meta.duration || 0, status: finished ? 'ready' : 'queued', progress: finished ? 100 : 0, error: null, file: null, size: 0, name: null, createdAt: meta.createdAt || Date.now() };
+      const age = now - (meta.createdAt || 0);
+      if (age > (meta.ready ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000)) {
+        try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+        continue;
+      }
+      if (meta.ready && meta.file && fs.existsSync(meta.file)) {
+        let size = meta.size || 0;
+        if (!size) try { size = fs.statSync(meta.file).size; } catch {}
+        jobs.set(id, { id, url: meta.url, quality: meta.quality || 'best', duration: meta.duration || 0, status: 'ready', progress: 100, error: null, file: meta.file, size, name: meta.name || path.basename(meta.file), createdAt: meta.createdAt || now });
+        continue;
+      }
+      const existingFile = pickJobFile({ url: meta.url, quality: meta.quality || 'best' }, dir);
+      if (existingFile) {
+        let size = 0; try { size = fs.statSync(existingFile).size; } catch {}
+        const name = path.basename(existingFile);
+        jobs.set(id, { id, url: meta.url, quality: meta.quality || 'best', duration: meta.duration || 0, status: 'ready', progress: 100, error: null, file: existingFile, size, name, createdAt: meta.createdAt || now });
+        try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ ...meta, ready: true, file: existingFile, name, size })); } catch {}
+        continue;
+      }
+      const job = { id, url: meta.url, quality: meta.quality || 'best', duration: meta.duration || 0, status: 'queued', progress: 0, error: null, file: null, size: 0, name: null, createdAt: meta.createdAt || now };
       jobs.set(id, job);
-      if (finished) finishJob(job, dir, null);
     }
   } catch {}
   pumpQueue();
 }
-recoverJobs();
+setImmediate(recoverJobs);
 function cleanupJob(id) {
   const job = jobs.get(id); if (!job) return;
   jobs.delete(id);
