@@ -581,12 +581,26 @@ async function getTikTokPhotoInfo(url) {
   const author = d.author && (d.author.nickname || d.author.unique_id || d.author.uniqueId) || '';
   const title = String(d.title || d.desc || 'TikTok photo').replace(/\s+/g, ' ').trim() || 'TikTok photo';
   const cover = typeof d.cover === 'string' && d.cover.startsWith('http') ? d.cover : images[0];
+  // Photo posts carry a music track. TikWM returns it as `music`
+  // (and music_info.play), an MP3 on TikTok's CDN, with its length in
+  // music_info.duration. That gives the three downloads a photo post
+  // should offer: the images, the MP3, and the slideshow video made
+  // from images plus music, the way TikTok plays the post.
+  const musicUrl = [d.music, d.music_info && d.music_info.play].find(u => typeof u === 'string' && /^https?:\/\//i.test(u)) || '';
+  const musicDuration = Number(d.music_info && d.music_info.duration) || 0;
+  const imageFormats = images.slice(0, 20).map((fileUrl, i) => ({ label: `Image ${i + 1}`, height: `image${i}`, fileUrl }));
+  const formats = musicUrl
+    ? [{ label: 'Video (images + music)', height: 'slideshow' }, ...imageFormats]
+    : imageFormats;
   return {
     title,
     uploader: String(author),
-    duration: 0,
+    duration: musicDuration,
     thumbnail: cover,
-    formats: images.slice(0, 20).map((fileUrl, i) => ({ label: `Image ${i + 1}`, height: `image${i}`, fileUrl })),
+    formats,
+    images: imageFormats,
+    musicUrl,
+    musicDuration,
     mediaKind: 'image'
   };
 }
@@ -691,7 +705,7 @@ async function runTikTokPhotoJob(job, jobDir) {
     const info = await getTikTokPhotoInfo(job.url);
     if (!info || !info.formats.length) throw new Error('No TikTok photo images were returned.');
     const q = String(job.quality || 'image0');
-    const fmt = q === 'best' ? info.formats[0] : info.formats.find(f => String(f.height) === q);
+    const fmt = q === 'best' ? info.images[0] : info.images.find(f => String(f.height) === q);
     if (!fmt) throw new Error('That photo is no longer available.');
     job.title = info.title;
     try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, duration: 0, createdAt: job.createdAt || Date.now() })); } catch {}
@@ -719,12 +733,12 @@ async function runTikTokPhotoZipJob(job, jobDir) {
     job.title = info.title;
     try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, duration: 0, createdAt: job.createdAt || Date.now() })); } catch {}
     const base = safeName(info.title);
-    for (let i = 0; i < info.formats.length; i++) {
-      const fmt = info.formats[i];
+    for (let i = 0; i < info.images.length; i++) {
+      const fmt = info.images[i];
       const outFile = path.join(jobDir, `image-${String(i + 1).padStart(2, '0')}.jpg`);
       const { type } = await downloadToFile(fmt.fileUrl, outFile, (got, total) => {
         const part = total ? got / total : 0.5;
-        job.progress = Math.min(85, Math.max(1, Math.round(((i + part) / info.formats.length) * 85)));
+        job.progress = Math.min(85, Math.max(1, Math.round(((i + part) / info.images.length) * 85)));
       }, 'https://www.tiktok.com/');
       let file = outFile;
       if (type) {
@@ -752,6 +766,94 @@ async function runTikTokPhotoZipJob(job, jobDir) {
     for (const file of tempFiles) { try { fs.unlinkSync(file); } catch {} }
     job.status = 'error';
     job.error = 'The TikTok photo images could not be bundled. Please try again.';
+    pumpQueue();
+  }
+}
+// TikTok photo post music: the MP3 on its own.
+async function runTikTokPhotoAudioJob(job, jobDir) {
+  try {
+    const info = await getTikTokPhotoInfo(job.url);
+    if (!info || !info.musicUrl) throw new Error('No music was returned for this photo post.');
+    job.title = info.title;
+    job.duration = info.musicDuration || 0;
+    try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, duration: job.duration, createdAt: job.createdAt || Date.now() })); } catch {}
+    const outFile = path.join(jobDir, safeName(info.title, 'mp3'));
+    await downloadToFile(info.musicUrl, outFile, (got, total) => {
+      job.progress = total ? Math.min(99, Math.round(got / total * 100)) : 50;
+    }, 'https://www.tiktok.com/');
+    finishJob(job, jobDir, null);
+  } catch {
+    job.status = 'error';
+    job.error = 'The music for this TikTok photo post could not be downloaded. Please try the link again.';
+    pumpQueue();
+  }
+}
+// TikTok photo post as a video: every image shown for an equal share
+// of the music, scaled and padded to 1080x1920, with the music as the
+// audio track. This is the full post the way TikTok plays it.
+async function runTikTokSlideshowJob(job, jobDir) {
+  const tempFiles = [];
+  try {
+    if (!FFMPEG) throw new Error('ffmpeg is not available on this server.');
+    const info = await getTikTokPhotoInfo(job.url);
+    if (!info || !info.images.length || !info.musicUrl) throw new Error('No images or music were returned for this photo post.');
+    job.title = info.title;
+    job.duration = info.musicDuration || 0;
+    try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, duration: job.duration, createdAt: job.createdAt || Date.now() })); } catch {}
+    const total = info.images.length + 1;
+    let done = 0;
+    const imageFiles = [];
+    for (let i = 0; i < info.images.length; i++) {
+      const outFile = path.join(jobDir, `slide-${String(i + 1).padStart(2, '0')}.jpg`);
+      await downloadToFile(info.images[i].fileUrl, outFile, null, 'https://www.tiktok.com/');
+      imageFiles.push(outFile); tempFiles.push(outFile);
+      done++; job.progress = Math.round(done / total * 60);
+    }
+    const musicFile = path.join(jobDir, 'music.mp3');
+    await downloadToFile(info.musicUrl, musicFile, null, 'https://www.tiktok.com/');
+    tempFiles.push(musicFile);
+    done++; job.progress = Math.round(done / total * 60);
+    // Real music length from the file itself; music_info.duration can
+    // be missing, and the per-image time depends on it.
+    let musicSecs = info.musicDuration || 0;
+    if (FFPROBE) {
+      const probe = spawnSync(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', musicFile], { encoding: 'utf8', timeout: 15000 });
+      const secs = parseFloat(String(probe.stdout || '').trim());
+      if (secs > 0) musicSecs = secs;
+    }
+    if (!musicSecs) musicSecs = imageFiles.length * 3;
+    job.duration = musicSecs;
+    const perImage = Math.max(0.5, musicSecs / imageFiles.length);
+    const listFile = path.join(jobDir, 'slides.txt');
+    tempFiles.push(listFile);
+    const list = imageFiles.map(f => `file '${f.replace(/'/g, "'\\''")}'\nduration ${perImage.toFixed(3)}`).join('\n')
+      + `\nfile '${imageFiles[imageFiles.length - 1].replace(/'/g, "'\\''")}'\n`;
+    fs.writeFileSync(listFile, list);
+    const outFile = path.join(jobDir, safeName(info.title, 'mp4'));
+    const args = ['-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'concat', '-safe', '0', '-i', listFile,
+      '-i', musicFile,
+      '-vf', 'scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+      '-c:a', 'aac', '-b:a', '128k',
+      '-t', musicSecs.toFixed(3), '-shortest', '-movflags', '+faststart', outFile];
+    await new Promise((resolve, reject) => {
+      const p = spawn(FFMPEG, args, { stdio: ['ignore', 'pipe', 'pipe'], env: CHILD_ENV });
+      job.proc = p;
+      let err = '';
+      p.stderr.on('data', d => { err += d; });
+      p.on('error', reject);
+      p.on('close', code => code === 0 ? resolve() : reject(new Error(err || `ffmpeg exited with code ${code}`)));
+    });
+    job.proc = null;
+    job.progress = 99;
+    for (const file of tempFiles) { try { fs.unlinkSync(file); } catch {} }
+    finishJob(job, jobDir, null);
+  } catch {
+    job.proc = null;
+    for (const file of tempFiles) { try { fs.unlinkSync(file); } catch {} }
+    job.status = 'error';
+    job.error = 'The video for this TikTok photo post could not be made. Please try the link again.';
     pumpQueue();
   }
 }
@@ -1025,8 +1127,20 @@ function dispatchJob(job, jobDir) {
   const url = job.url;
   // Photo qualities are only produced by TikTok's photo-post resolver.
   // Handle them natively instead of sending the `/photo/` URL to yt-dlp.
-  if (isTikTokUrl(url) && (tiktokPhotoUrl(url) || job.quality === 'images' || /^image\d+$/.test(String(job.quality || '')))) {
+  // A short TikTok link hides whether it is a photo post. For an MP3
+  // request, resolve it first: photo posts take the music path, real
+  // videos fall through to yt-dlp below.
+  if (isTikTokUrl(url) && tiktokShortUrl(url) && job.quality === 'audio') {
+    resolveRedirects(url).then(resolved => {
+      if (tiktokPhotoUrl(resolved)) runTikTokPhotoAudioJob(job, jobDir);
+      else runYtDlpJob(job, jobDir);
+    }).catch(() => runYtDlpJob(job, jobDir));
+    return;
+  }
+  if (isTikTokUrl(url) && (tiktokPhotoUrl(url) || job.quality === 'images' || job.quality === 'slideshow' || /^image\d+$/.test(String(job.quality || '')))) {
     if (job.quality === 'images') runTikTokPhotoZipJob(job, jobDir);
+    else if (job.quality === 'slideshow') runTikTokSlideshowJob(job, jobDir);
+    else if (job.quality === 'audio') runTikTokPhotoAudioJob(job, jobDir);
     else runTikTokPhotoJob(job, jobDir);
     return;
   }
@@ -1252,7 +1366,7 @@ const server = http.createServer(async (req, res) => {
           try {
             const info = await getTikTokPhotoInfo(url);
             if (!info || !info.formats.length) return sendJson(res, 400, { error: tiktokPhotoError() });
-            return sendJson(res, 200, { title: info.title, uploader: info.uploader, duration: 0, thumbnail: info.thumbnail, platform: 'TikTok', formats: info.formats.map(f => ({ label: f.label, height: f.height })), hasAudio: false, ffmpeg: HAS_FFMPEG, mediaKind: 'image', noAudio: true });
+            return sendJson(res, 200, { title: info.title, uploader: info.uploader, duration: info.duration || 0, thumbnail: info.thumbnail, platform: 'TikTok', formats: info.formats.map(f => ({ label: f.label, height: f.height })), hasAudio: !!info.musicUrl, ffmpeg: HAS_FFMPEG, mediaKind: 'image', noAudio: !info.musicUrl });
           } catch { return sendJson(res, 502, { error: 'TikTok photo could not be opened right now. Please try the link again.' }); }
         }
       }

@@ -415,14 +415,15 @@
     var btns = (info.formats || []).map(function (f) {
       return '<button type="button" class="sd-q" data-q="' + esc(f.height) + '">' + esc(f.label) + '</button>';
     }).join('');
-    var allImages = info.mediaKind === 'image' && (info.formats || []).length > 1
+    var imageCount = (info.formats || []).filter(function (f) { return String(f.height).indexOf('image') === 0; }).length;
+    var allImages = info.mediaKind === 'image' && imageCount > 1
       ? '<button type="button" class="sd-all" data-q="images">Download all images (ZIP)</button>' : '';
     show(
       '<div class="sd-card">' +
       (info.thumbnail ? '<img src="' + thumbSrc(info.thumbnail, url) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">' : '') +
       '<h3>' + esc(info.title || 'Video') + '</h3>' +
       '<p class="sd-meta">' + esc(info.platform || '') + (info.duration ? ' &bull; ' + Math.round(info.duration / 60) + ' min' : '') + '</p>' +
-      '<p style="font-weight:700;margin:0 0 6px">' + (info.audioOnly ? 'Audio:' : info.mediaKind === 'image' ? 'Choose image:' : info.mediaKind === 'document' ? 'Choose file:' : 'Choose quality:') + '</p><div>' + allImages + (btns || '<button type="button" class="sd-q" data-q="best">Download</button>') + '</div>' +
+      '<p style="font-weight:700;margin:0 0 6px">' + (info.audioOnly ? 'Audio:' : info.mediaKind === 'image' ? 'Choose download:' : info.mediaKind === 'document' ? 'Choose file:' : 'Choose quality:') + '</p><div>' + allImages + (btns || '<button type="button" class="sd-q" data-q="best">Download</button>') + '</div>' +
       (info.audioOnly || info.noAudio ? '' : '<button type="button" class="sd-mp3" data-q="audio">MP3 Audio</button>') +
       '<p id="sd-status"></p></div>'
     );
