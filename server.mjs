@@ -630,9 +630,23 @@ function parseIsoDuration(s) {
   if (!m || (!m[1] && !m[2] && !m[3])) return 0;
   return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + parseFloat(m[3] || 0);
 }
-async function getLinkedInInfo(pageUrl) {
+async function getLinkedInInfo(pageUrl, isEmbedRetry) {
   const raw = await fetchText(pageUrl, 'https://www.linkedin.com/');
-  const html = decodeEntities(raw);
+  // Media URLs also appear JSON-escaped (https:\/\/dms.licdn.com\/...)
+  // and unicode-escaped; normalise before regexing or the parser
+  // misses them and reports a public post as private.
+  const html = decodeEntities(raw).replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+  // Login wall: LinkedIn redirects non-public posts (connections-only
+  // visibility, some reshares) to signup/cold-join or authwall. That
+  // page has no media. Try the embed view once, then say so plainly
+  // instead of the generic "private or wrong link" message.
+  if (/signup\/cold-join|authwall|Sign Up \| LinkedIn/.test(html.slice(0, 200000)) && !/dms\.licdn\.com\/playlist/.test(html)) {
+    const urn = pageUrl.match(/urn:li:(share|activity|ugcPost):(\d+)/) || pageUrl.match(/-(share|activity|ugcPost)-(\d+)-/);
+    if (!isEmbedRetry && urn) {
+      try { return await getLinkedInInfo(`https://www.linkedin.com/embed/feed/update/urn:li:${urn[1]}:${urn[2]}`, true); } catch {}
+    }
+    throw new Error('LI_LOGIN_WALL');
+  }
   // Title: og:title is the post text (or "Doc title | Author" for
   // documents). The page's JSON "name" fields are other people's
   // names (commenters), so never use those for the title.
@@ -660,6 +674,11 @@ async function getLinkedInInfo(pageUrl) {
     const height = parseInt(q[1], 10);
     if (vseen.has(height)) continue; vseen.add(height);
     videos.push({ label: `${height}p`, height, fileUrl: v });
+  }
+  // og:video / twitter:player:stream / JSON-LD contentUrl fallback
+  if (!videos.length) {
+    const ogv = html.match(/<meta property="og:video(?::url)?" content="([^"]+)"/) || html.match(/<meta name="twitter:player:stream" content="([^"]+)"/) || html.match(/"contentUrl"\s*:\s*"(https:[^"]+)"/);
+    if (ogv && /licdn\.com/.test(ogv[1])) videos.push({ label: 'Video', height: 720, fileUrl: ogv[1] });
   }
   videos.sort((a, b) => b.height - a.height);
   // Images: media.licdn.com dms/image files, one per asset, largest
@@ -923,7 +942,9 @@ async function runLinkedInJob(job, jobDir) {
     finishJob(job, jobDir, null);
   } catch (e) {
     job.status = 'error';
-    job.error = 'This LinkedIn post could not be downloaded. The link may be wrong, or the post is private.';
+    job.error = (e && e.message === 'LI_LOGIN_WALL')
+      ? 'LinkedIn is showing a login wall for this post, so it is not public. Only public LinkedIn posts can be downloaded without login.'
+      : 'This LinkedIn post could not be downloaded. The link may be wrong, or the post is private.';
     pumpQueue();
   }
 }
@@ -1424,7 +1445,10 @@ const server = http.createServer(async (req, res) => {
           const info = await getLinkedInInfo(liPage);
           if (info.duration && info.duration > MAX_DURATION) return sendJson(res, 400, { error: `Video is too long (${Math.round(info.duration / 60)} min). Limit is ${MAX_DURATION / 60} min.` });
           return sendJson(res, 200, { title: info.title, uploader: '', duration: info.duration, thumbnail: info.thumbnail || '', platform: 'LinkedIn', formats: info.formats.map(f => ({ label: f.label, height: f.height })), hasAudio: info.mediaKind === 'video', ffmpeg: HAS_FFMPEG, mediaKind: info.mediaKind, noAudio: info.mediaKind !== 'video' });
-        } catch (e) { return sendJson(res, 500, { error: 'This LinkedIn post could not be opened. It may be private, or the link may be wrong.' }); }
+        } catch (e) {
+          if (e && e.message === 'LI_LOGIN_WALL') return sendJson(res, 400, { error: 'LinkedIn is showing a login wall for this post, so it is not public (connections-only or restricted visibility). Only public LinkedIn posts can be downloaded without login.' });
+          return sendJson(res, 500, { error: 'This LinkedIn post could not be opened. It may be private, or the link may be wrong.' });
+        }
       }
       const out = await runYtDlp(['--no-playlist', '--dump-json', '--no-download', url], url);
       const j = JSON.parse(out);
