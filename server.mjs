@@ -517,13 +517,31 @@ function runBilibiliJob(job, jobDir) {
 // file URLs out, download them directly from this server. Private
 // posts show a login wall instead of media, so they still fail with a
 // clear message. lnkd.in short links are resolved first.
+function isLinkedInHost(url) {
+  try {
+    const h = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+    return h === 'linkedin.com' || h.endsWith('.linkedin.com') || h === 'lnkd.in';
+  } catch { return false; }
+}
 function linkedinPostUrl(url) {
   try {
     const u = new URL(url);
     const h = u.hostname.replace(/^www\./, '').toLowerCase();
     if (h === 'linkedin.com' || h.endsWith('.linkedin.com')) {
-      if (/\/posts\//.test(u.pathname) || /\/feed\/update\/urn:li:(activity|ugcPost):/.test(u.pathname) || /\/embed\/feed\/update\//.test(u.pathname)) {
-        return 'https://www.linkedin.com' + u.pathname.replace(/\/$/, '');
+      // Authwall / login redirects carry the real post in a query
+      // parameter (redirect / session_redirect). Unwrap it instead of
+      // giving up: giving up used to fall through to yt-dlp, which
+      // has no LinkedIn extractor and reported "unsupported URL".
+      for (const key of ['redirect', 'session_redirect', 'url']) {
+        const inner = u.searchParams.get(key);
+        if (inner) {
+          const found = linkedinPostUrl(new URL(inner, u).toString());
+          if (found && !found.startsWith('SHORT:')) return found;
+        }
+      }
+      const p = decodeURIComponent(u.pathname);
+      if (/\/posts\//.test(p) || /\/feed\/update\/urn:li:(activity|ugcPost|share):/.test(p) || /\/embed\/feed\/update\//.test(p)) {
+        return 'https://www.linkedin.com' + p.replace(/\/$/, '');
       }
       return null;
     }
@@ -860,7 +878,7 @@ async function runTikTokSlideshowJob(job, jobDir) {
 async function runLinkedInJob(job, jobDir) {
   try {
     let pageUrl = linkedinPostUrl(job.url);
-    if (pageUrl && pageUrl.startsWith('SHORT:')) pageUrl = linkedinPostUrl(await resolveRedirects(pageUrl.slice(6)));
+    if (pageUrl && pageUrl.startsWith('SHORT:')) { pageUrl = linkedinPostUrl(await resolveRedirects(pageUrl.slice(6))); if (pageUrl && pageUrl.startsWith('SHORT:')) pageUrl = null; }
     if (!pageUrl) throw new Error('Not a LinkedIn post link.');
     const info = await getLinkedInInfo(pageUrl);
     const q = job.quality || 'best';
@@ -1189,7 +1207,7 @@ function dispatchJob(job, jobDir) {
   if (bili && FFMPEG) { runBilibiliJob(job, jobDir); return; }
   // LinkedIn: native direct download (yt-dlp has no LinkedIn
   // extractor, so every LinkedIn link fails there).
-  if (linkedinPostUrl(url)) { runLinkedInJob(job, jobDir); return; }
+  if (isLinkedInHost(url)) { runLinkedInJob(job, jobDir); return; }
   // Direct media: ffmpeg trick, no login/API.
   if (isDirectMedia(url) && FFMPEG) {
     const ext = new URL(url).pathname.split('.').pop().toLowerCase().split('?')[0] || 'mp4';
@@ -1393,7 +1411,13 @@ const server = http.createServer(async (req, res) => {
       // short links are resolved to the real post first.
       let liPage = linkedinPostUrl(url);
       if (liPage && liPage.startsWith('SHORT:')) {
-        try { liPage = linkedinPostUrl(await resolveRedirects(liPage.slice(6))); } catch { liPage = null; }
+        try { liPage = linkedinPostUrl(await resolveRedirects(liPage.slice(6))); if (liPage && liPage.startsWith('SHORT:')) liPage = null; } catch { liPage = null; }
+      }
+      if (isLinkedInHost(url) && !liPage) {
+        // A LinkedIn / lnkd.in link that did not resolve to a post
+        // (incomplete short link, private post, login wall) must get
+        // this clear message, never yt-dlp's "unsupported URL".
+        return sendJson(res, 400, { error: 'This LinkedIn link could not be opened. Copy the full post link again from LinkedIn, the short link may be incomplete, or the post is private.' });
       }
       if (liPage) {
         try {
