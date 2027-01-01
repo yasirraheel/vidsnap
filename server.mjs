@@ -165,6 +165,100 @@ function tiktokPhotoError() {
   return 'This TikTok photo post could not be read. Please try the link again, or copy the post link again from TikTok.';
 }
 
+function isFacebookUrl(url) {
+  try {
+    const h = new URL(String(url)).hostname.replace(/^www\./, '').toLowerCase();
+    return h === 'facebook.com' || h.endsWith('.facebook.com') || h === 'fb.watch' || h === 'fb.com' || h.endsWith('.fb.com');
+  } catch { return false; }
+}
+function cleanFacebookUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.hostname === 'm.facebook.com' || u.hostname === 'mbasic.facebook.com' || u.hostname === 'web.facebook.com') {
+      u.hostname = 'www.facebook.com';
+    }
+    for (const k of ['mibextid', 'rdid', 'share_url', 'fs', 'ref']) u.searchParams.delete(k);
+    return u.toString();
+  } catch { return rawUrl; }
+}
+const fbInfoCache = new Map(); // url -> { info, ts }
+function decodeFbJsonUrl(s) {
+  if (!s) return '';
+  return String(s)
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&');
+}
+async function fetchFacebookHtml(targetUrl) {
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+    'Upgrade-Insecure-Requests': '1',
+  };
+  const r = await fetch(targetUrl, { headers, redirect: 'follow', signal: AbortSignal.timeout(20000) });
+  return { status: r.status, url: r.url || targetUrl, html: await r.text() };
+}
+async function getFacebookInfo(rawUrl) {
+  let pageUrl = cleanFacebookUrl(rawUrl);
+  if (/fb\.watch|\/share\//i.test(pageUrl)) {
+    try { pageUrl = cleanFacebookUrl(await resolveRedirects(pageUrl)); } catch {}
+  }
+  const cached = fbInfoCache.get(pageUrl);
+  if (cached && Date.now() - cached.ts < 15 * 60 * 1000) return cached.info;
+  let res = await fetchFacebookHtml(pageUrl);
+  let html = res.html || '';
+  const extractUrls = src => {
+    const pick = re => { const m = src.match(re); return m ? decodeFbJsonUrl(m[1]) : ''; };
+    const hd = pick(/"browser_native_hd_url"\s*:\s*"([^"]+)"/) ||
+      pick(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/) ||
+      pick(/"hd_src_no_ratelimit"\s*:\s*"([^"]+)"/) ||
+      pick(/"hd_src"\s*:\s*"([^"]+)"/);
+    const sd = pick(/"browser_native_sd_url"\s*:\s*"([^"]+)"/) ||
+      pick(/"playable_url"\s*:\s*"([^"]+)"/) ||
+      pick(/"sd_src_no_ratelimit"\s*:\s*"([^"]+)"/) ||
+      pick(/"sd_src"\s*:\s*"([^"]+)"/) ||
+      pick(/<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']/i) ||
+      pick(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']/i);
+    return { hd: /^https?:\/\//i.test(hd) ? hd : '', sd: /^https?:\/\//i.test(sd) ? sd : '' };
+  };
+  let found = extractUrls(html);
+  if (!found.hd && !found.sd) {
+    try {
+      const embedUrl = 'https://www.facebook.com/plugins/video.php?href=' + encodeURIComponent(pageUrl) + '&show_text=0';
+      const er = await fetchFacebookHtml(embedUrl);
+      if (er.html) {
+        found = extractUrls(er.html);
+        if (found.hd || found.sd) html = er.html + '\n' + html;
+      }
+    } catch {}
+  }
+  if (!found.hd && !found.sd) {
+    const isLogin = /\/login\/|login_form|You must log in to continue/i.test(res.url + ' ' + html);
+    throw new Error(isLogin ? 'FB_LOGIN_WALL' : 'FB_NO_VIDEO');
+  }
+  const meta = (prop) => {
+    const m1 = html.match(new RegExp(`<meta[^>]+property=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i'));
+    const m2 = html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+property=["']${prop}["']`, 'i'));
+    return decodeFbJsonUrl((m1 && m1[1]) || (m2 && m2[1]) || '').replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)));
+  };
+  const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const title = (meta('og:title') || (titleMatch ? titleMatch[1] : '') || 'Facebook video').replace(/\s*\|\s*Facebook\s*$/i, '').replace(/\s+/g, ' ').trim() || 'Facebook video';
+  const thumbnail = meta('og:image') || '';
+  const durMs = html.match(/"playable_duration_in_ms"\s*:\s*(\d+)/);
+  const duration = durMs ? Math.round(Number(durMs[1]) / 1000) : 0;
+  const formats = [];
+  if (found.hd) formats.push({ label: '720p (HD)', height: 720, fileUrl: found.hd });
+  if (found.sd && found.sd !== found.hd) formats.push({ label: '360p (SD)', height: 360, fileUrl: found.sd });
+  const info = { title, thumbnail, duration, formats };
+  fbInfoCache.set(pageUrl, { info, ts: Date.now() });
+  return info;
+}
+
 function runYtDlp(args, url, timeoutMs = 120000) {
   return new Promise((resolve, reject) => {
     const p = spawn(YTDLP, [...BASE_ARGS, ...siteArgs(url), ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: CHILD_ENV });
@@ -1148,6 +1242,11 @@ function runYtDlpJob(job, jobDir) {
     if (job.status === 'error' || job.status === 'cancelled') return;
     if (code !== 0) {
       const msg = err || `yt-dlp exited with code ${code}`;
+      if (isFacebookUrl(job.url) && !job.fbFallbackTried) {
+        job.fbFallbackTried = true;
+        runFacebookFallbackJob(job, jobDir);
+        return;
+      }
       if (isTransientError(msg) && (job.attempts || 1) < JOB_MAX_ATTEMPTS) {
         const delay = JOB_RETRY_DELAYS[(job.attempts || 1) - 1] || 60000;
         console.log(`[job ${job.id}] transient failure (attempt ${job.attempts}), retrying in ${delay / 1000}s`);
@@ -1159,6 +1258,48 @@ function runYtDlpJob(job, jobDir) {
     finishJob(job, jobDir, null);
   });
 }
+function runFacebookFallbackJob(job, jobDir) {
+  getFacebookInfo(job.url).then(async info => {
+    if (job.status === 'cancelled') return;
+    const q = String(job.quality || 'best');
+    const wantedH = parseInt(q, 10);
+    const chosen = (!Number.isNaN(wantedH) && info.formats.find(f => f.height <= wantedH)) || info.formats[0];
+    if (!chosen || !chosen.fileUrl) { finishJob(job, jobDir, 'No downloadable Facebook video found.'); return; }
+    job.title = info.title;
+    job.duration = info.duration || 0;
+    try { fs.writeFileSync(path.join(jobDir, 'meta.json'), JSON.stringify({ url: job.url, quality: job.quality, duration: job.duration, createdAt: job.createdAt || Date.now() })); } catch {}
+    if (q === 'audio' && FFMPEG) {
+      const outFile = path.join(jobDir, safeName(info.title, 'mp3'));
+      const p = spawn(FFMPEG, ['-y', '-hide_banner', '-loglevel', 'info', '-user_agent', 'Mozilla/5.0', '-i', chosen.fileUrl, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', outFile], { stdio: ['ignore', 'pipe', 'pipe'], env: CHILD_ENV });
+      job.proc = p;
+      let err = '';
+      p.stderr.on('data', d => { err += d; const m = err.match(/time=(\d+):(\d+):(\d+)/g); if (m) job.progress = Math.min(95, (job.progress || 10) + 10); });
+      p.on('error', e => finishJob(job, jobDir, e.message));
+      p.on('close', code => { job.proc = null; if (job.status === 'cancelled') return; finishJob(job, jobDir, code === 0 ? null : (err || `ffmpeg exited with code ${code}`)); });
+      return;
+    }
+    const outFile = path.join(jobDir, safeName(info.title, 'mp4'));
+    try {
+      const r = await fetch(chosen.fileUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', 'Referer': 'https://www.facebook.com/' }, signal: AbortSignal.timeout(180000) });
+      if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+      const total = Number(r.headers.get('content-length') || 0);
+      let got = 0;
+      const ws = fs.createWriteStream(outFile);
+      for await (const chunk of r.body) {
+        if (job.status === 'cancelled') { ws.destroy(); return; }
+        ws.write(chunk);
+        got += chunk.length;
+        if (total > 0) job.progress = Math.min(99, Math.round((got / total) * 100));
+      }
+      await new Promise((res, rej) => { ws.on('finish', res); ws.on('error', rej); ws.end(); });
+      finishJob(job, jobDir, null);
+    } catch (e) { finishJob(job, jobDir, e.message || 'Facebook download failed.'); }
+  }).catch(e => {
+    const msg = e && e.message === 'FB_LOGIN_WALL' ? 'This Facebook video is private or needs a login. It cannot be opened without an account.' : 'This Facebook video could not be downloaded. Make sure the post/reel is public and try again.';
+    job.status = 'error'; job.error = msg; pumpQueue();
+  });
+}
+
 // Start the actual download for a job (yt-dlp, or the native Beeg /
 // Bilibili / direct-media paths). Called by startJob when a slot is
 // free, and by pumpQueue() when a queued job reaches the front.
@@ -1450,8 +1591,29 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 500, { error: 'This LinkedIn post could not be opened. It may be private, or the link may be wrong.' });
         }
       }
-      const out = await runYtDlp(['--no-playlist', '--dump-json', '--no-download', url], url);
-      const j = JSON.parse(out);
+      let checkUrl = url;
+      if (isFacebookUrl(url)) {
+        checkUrl = cleanFacebookUrl(url);
+        if (/fb\.watch|\/share\//i.test(checkUrl)) {
+          try { checkUrl = cleanFacebookUrl(await resolveRedirects(checkUrl)); } catch {}
+        }
+      }
+      let j = null;
+      try {
+        const out = await runYtDlp(['--no-playlist', '--dump-json', '--no-download', '--extractor-retries', '1', '--socket-timeout', '15', checkUrl], checkUrl, 50000);
+        j = JSON.parse(out);
+      } catch (ytErr) {
+        if (isFacebookUrl(checkUrl)) {
+          try {
+            const fb = await getFacebookInfo(checkUrl);
+            return sendJson(res, 200, { title: fb.title, uploader: '', duration: fb.duration, thumbnail: fb.thumbnail || '', platform: 'Facebook', formats: fb.formats.map(f => ({ label: f.label, height: f.height })), hasAudio: true, ffmpeg: HAS_FFMPEG });
+          } catch (fbErr) {
+            if (fbErr && fbErr.message === 'FB_LOGIN_WALL') return sendJson(res, 400, { error: 'This Facebook video is private or requires a login. Only public Facebook videos and reels can be downloaded.' });
+            throw ytErr;
+          }
+        }
+        throw ytErr;
+      }
       if (j.duration && j.duration > MAX_DURATION) return sendJson(res, 400, { error: `Video is too long (${Math.round(j.duration / 60)} min). Limit is ${MAX_DURATION / 60} min.` });
       // Labels use the shorter side mapped to the nearest standard
       // resolution (a 1080x1300 portrait clip is "1080p", not "1300p").
